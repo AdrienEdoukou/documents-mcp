@@ -88,15 +88,15 @@ Every assistant you connect then reads the same memory. You can open it, correct
 
 ## Safety
 
-- It can't write, delete, run a program other than `pdftotext`, or open a connection. Read [the file](documents.py), it's under 500 lines.
-- It doesn't follow links, and skips hidden files and folders. If the folder itself is moved or replaced while it runs, it stops answering.
-- A damaged file can't hide the others: it's listed with the reason.
+- It can't write, delete, run a program other than `pdftotext`, or open a connection. Read [the file](documents.py), it's under 600 lines.
+- It doesn't follow the links it finds inside your folder, and skips hidden files and folders. If the folder itself is moved or replaced while it runs, it stops answering.
+- A damaged file can't hide the others: it's listed with the reason, and each search says how many files it couldn't read.
 - Passages are labelled as information. One of the example files contains a [fake order](example/documents/work/injected-note.md), to test that an assistant reports it instead of obeying.
 - The passages it returns go to your assistant, and so to the company that runs it. Don't point it at files you wouldn't paste into a chat.
 
 ## Attacked before publication
 
-On 1 January 2027, Codex got a copy and orders to break it. It found seven flaws: a folder swapped for a link, a special file that blocked everything, a tiny file that ate memory, a damaged Word file that hid all the others, slow HTML, wrong line numbers in web pages, and a missed change. All are fixed, and each has a [test](tests/test_documents.py).
+On 1 January 2027, Codex twice got a copy and orders to break it. The first time, it found seven flaws, such as a folder swapped for a link, a file that blocked everything, and wrong line numbers in web pages. The second time, five more: words lost at the end of long titles and tables, and slow PDFs that kept everyone waiting. All are fixed, and each has a [test](tests/test_documents.py).
 
 ## Limits
 

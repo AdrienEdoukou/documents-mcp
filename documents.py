@@ -19,6 +19,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 import unicodedata
 import zipfile
 from html.parser import HTMLParser
@@ -32,8 +33,11 @@ KINDS = TEXT | {".html", ".htm", ".docx", ".pdf"}
 SKIP = {"node_modules", "__pycache__", "venv", "dist", "build"}
 MAX_BYTES = 5_000_000
 MAX_FILES = 5_000
-CHUNK = 900        # characters, about a long paragraph
-TITLE = 120        # characters kept from a heading
+CHUNK = 900        # characters, about a long paragraph. No passage is longer than twice this
+TITLE = 120        # characters of a heading repeated in the passages under it
+PDF_SECONDS = 20   # for one PDF, and before the next question is answered without the remaining ones
+LINE = 2_000       # characters of one line, and of one answer, that read_document shows
+PAGE = 20_000
 K1, B = 1.4, 0.6   # BM25: how fast repetition stops counting, how much length matters
 FUSION = 60        # reciprocal rank fusion, the usual constant
 
@@ -68,6 +72,29 @@ def stem(word):
 
 
 # ---------------------------------------------------------------- reading files
+# Each reader returns the lines of the file, and its pieces in order: (line number, level, text).
+# Level 1 to 6 is a heading, 0 is ordinary text, -1 is code.
+
+def plain(lines):
+    return [(number, 0, line) for number, line in enumerate(lines, 1)]
+
+
+def marked(lines):
+    """Markdown, and text files written like it."""
+    pieces, fence = [], ""
+    for number, line in enumerate(lines, 1):
+        mark = re.match(r"\s*(`{3,}|~{3,})", line)
+        heading = None if fence or mark else re.match(r"(#{1,6})\s+(.*)", line)
+        if heading:
+            pieces.append((number, len(heading.group(1)), heading.group(2).strip("# ").strip()))
+        else:
+            pieces.append((number, -1 if fence or mark else 0, line))
+        if mark and not fence:
+            fence = mark.group(1)
+        elif mark and mark.group(1).startswith(fence) and not line.strip().strip(fence[0]):
+            fence = ""
+    return pieces
+
 
 def read_docx(path):
     space = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -78,112 +105,165 @@ def read_docx(path):
         data = archive.read(info)
     if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
         raise ValueError("unexpected content")
-    lines = []
+    pieces = []
     for paragraph in ElementTree.fromstring(data).iter(space + "p"):
         style = paragraph.find(f"{space}pPr/{space}pStyle")
         text = "".join(node.text or "" for node in paragraph.iter(space + "t")).strip()
-        level = re.search(r"(?:Heading|Titre)\s*(\d)", style.get(space + "val", "")) if style is not None else None
-        lines += ["#" * int(level.group(1)) + " " + text if level and text else text, ""]
-    return "\n".join(lines)
+        level = re.search(r"(?:Heading|Titre)\s*([1-6])", style.get(space + "val", "")) if style is not None else None
+        pieces.append((len(pieces) + 1, int(level.group(1)) if level and text else 0, text))
+        pieces.append((len(pieces) + 1, 0, ""))
+    return ["#" * level + " " * bool(level) + text for _, level, text in pieces], pieces
 
 
 class Page(HTMLParser):
     """The text of a web page, each piece kept on the line where it is written in the file."""
 
+    INSIDE = set("a abbr b bdi cite code del em font i ins kbd label mark q s small span strong sub sup time u var".split())
+
     def __init__(self, raw):
         super().__init__(convert_charrefs=True)
-        self.lines, self.hidden, self.title = [[] for _ in range(raw.count("\n") + 2)], None, 0
-        self.feed(raw)
+        self.lines, self.pieces = [[] for _ in range(raw.count("\n") + 1)], []
+        self.hidden, self.level, self.joined = None, 0, False
+        # A line break written as a code, such as &#10;, is not a new line of the file.
+        self.feed(re.sub(r"&(?:#0*1[03]|#x0*[ad]|NewLine)\b;?", " ", raw, flags=re.I))
         self.close()
+        self.lines = [" ".join("".join(line).split()) for line in self.lines]
+        self.pieces = [(number, level, " ".join(text.split())) for number, level, text in self.pieces]
+
+    def edge(self, tag):
+        """A paragraph, a cell or a title starts or ends here. Bold or a link does not count."""
+        if tag not in self.INSIDE:
+            line = self.getpos()[0]
+            self.joined = False
+            self.pieces.append((line, 0, ""))
+            self.lines[min(line, len(self.lines)) - 1].append(" ")
 
     def handle_starttag(self, tag, attrs):
-        if self.hidden is None and tag in ("script", "style", "template"):
-            self.hidden = tag
-        elif re.fullmatch("h[1-6]", tag):
-            self.title = int(tag[1])
+        if self.hidden is None:
+            self.edge(tag)
+            if tag in ("script", "style", "template"):
+                self.hidden = tag
+            elif re.fullmatch("h[1-6]", tag):
+                self.level = int(tag[1])
 
     def handle_endtag(self, tag):
         if tag == self.hidden:
             self.hidden = None
-        elif re.fullmatch("h[1-6]", tag):
-            self.title = 0
+        if self.hidden is None:
+            self.edge(tag)
+            if re.fullmatch("h[1-6]", tag):
+                self.level = 0
 
     def handle_data(self, data):
         if self.hidden is not None:
             return
         for offset, text in enumerate(data.split("\n")):
-            if text.strip():
-                line = self.lines[min(self.getpos()[0] - 1 + offset, len(self.lines) - 1)]
-                if self.title and not line:
-                    line.append("#" * self.title)
-                line.append(" ".join(text.split()))
-
-
-def read_html(raw):
-    return "\n".join(" ".join(line) for line in Page(raw).lines)
+            number = min(self.getpos()[0] + offset, len(self.lines))
+            self.lines[number - 1].append(text)
+            if self.joined and (self.level or self.pieces[-1][0] == number):  # a title may run over several lines
+                first, level, before = self.pieces.pop()
+                self.pieces.append((first, level, before + " " * bool(offset) + text))
+            elif text.strip():
+                self.pieces.append((number, self.level, text))
+                self.joined = True
 
 
 def read_pdf(path):
     tool = shutil.which("pdftotext")
     if not tool:
         raise ValueError("PDF needs the pdftotext command (poppler)")
-    done = subprocess.run([tool, "-layout", "-q", str(path), "-"], capture_output=True, timeout=60)
+    try:
+        done = subprocess.run([tool, "-layout", "-q", str(path), "-"], capture_output=True, timeout=PDF_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise ValueError(f"took more than {PDF_SECONDS} seconds to open")
     text = done.stdout.decode("utf-8", "replace").replace("\f", "\n\n")
     if not text.strip():
         raise ValueError("no text inside, probably a scan")
     return text
 
 
-def read_text(path):
+def read(path):
+    """The lines of a file, its pieces, and the names of its columns if it is a table."""
     kind = path.suffix.lower()
     if path.stat().st_size > MAX_BYTES:
         raise ValueError("larger than 5 MB")
     if kind == ".docx":
-        return read_docx(path)
+        return (*read_docx(path), "")
     if kind == ".pdf":
-        return read_pdf(path)
+        lines = read_pdf(path).split("\n")
+        return lines, plain(lines), ""
     raw = path.read_bytes()
     if b"\0" in raw[:4096]:
         raise ValueError("not a text file")
-    text = raw.decode("utf-8", "replace").replace("\r\n", "\n")
-    return read_html(text) if kind in {".html", ".htm"} else text
-
-
-def split(text):
-    """Passages that follow the document: (first line, last line, headings above it, text)."""
-    heads, block, start, size, out, fenced, titled = [], [], 1, 0, [], False, 0
-
-    def close(last, level=0):
-        """Ends a passage. A heading with nothing under it is a passage of its own."""
-        nonlocal block, size, titled
-        body = "\n".join(block).strip("\n")
-        if body.strip():
-            out.append((start, last, " > ".join(title for _, title in heads), body))
-        elif titled and heads and level <= heads[-1][0]:
-            out.append((titled, titled, " > ".join(title for _, title in heads[:-1]), heads[-1][1]))
-        block, size, titled = [], 0, 0
-
+    text = raw.decode("utf-8-sig", "replace").replace("\r\n", "\n")
+    if kind in {".html", ".htm"}:
+        page = Page(text)
+        return page.lines, page.pieces, ""
     lines = text.split("\n")
-    for number, line in enumerate(lines, 1):
-        if line.lstrip().startswith(("```", "~~~")):
-            fenced = not fenced
-        heading = None if fenced else re.match(r"(#{1,6})\s+(.*)", line)
-        if heading:
-            level = len(heading.group(1))
-            close(number - 1, level)
-            heads[:] = [(n, title) for n, title in heads if n < level] + [(level, heading.group(2).strip("# ").strip()[:TITLE])]
-            titled = number
+    if kind in {".csv", ".tsv"}:
+        return lines, plain(lines), lines[0]
+    return lines, marked(lines), ""
+
+
+def split(pieces, columns=""):
+    """Passages that follow the document: (first line, last line, headings above it, text, only headings)."""
+    heads, block, out = [], [], []
+    run = []       # the headings read since the last text, with their lines
+    size = first = last = 0
+    table = above = columns  # the columns of the table being read, and those to repeat above this passage
+
+    def close():
+        nonlocal block, size
+        while block and not block[-1].strip():
+            block.pop()
+        if block:
+            out.append((first, last, " > ".join([title for _, title in heads] + [above] * bool(above)), "\n".join(block), False))
+        block, size = [], 0
+
+    def alone():
+        """Headings with no text of their own can be found too."""
+        if run:
+            over = heads[:len(heads) - len(run)]
+            out.append((run[0][0], run[-1][0], " > ".join(title for _, title in over), "\n".join(t for _, t in run), True))
+            run.clear()
+
+    def add(number, text):
+        nonlocal first, last, size, above
+        for at in range(0, max(1, len(text)), 2 * CHUNK):
+            part = text[at:at + 2 * CHUNK]
+            if block and size + len(part) > 2 * CHUNK:
+                close()
+            if not block:
+                if not part.strip():
+                    continue
+                first, above = run[0][0] if run else number, table if out or not columns else ""
+                run.clear()  # these headings now belong to this passage
+            block.append(part)
+            size += len(part) + 1
+            if part.strip():
+                last = number
+
+    for number, level, text in pieces:
+        if level > 0:
+            close()
+            if run and level <= heads[-1][0]:
+                alone()
+            heads[:] = [(n, title) for n, title in heads if n < level] + [(level, text[:TITLE])]
+            run.append((number, text[:TITLE]))
+            table = ""
+            if len(text) > TITLE:
+                add(number, text)
             continue
-        row = line.lstrip().startswith("|")
-        if size >= CHUNK and not fenced and not row and (not line.strip() or size >= 2 * CHUNK):
-            close(number - 1)
-        if not block:
-            if not line.strip():
-                continue
-            start, titled = titled or number, 0  # the heading belongs to the first passage under it
-        block.append(line)
-        size += len(line) + 1
-    close(len(lines))
+        row = level == 0 and text.lstrip().startswith("|")
+        if size >= CHUNK and not text.strip() and level == 0:
+            close()
+        if not columns and not row:
+            table = ""
+        add(number, text)
+        if row and not table:
+            table = text.strip()[:2 * TITLE]
+    close()
+    alone()
     return out
 
 
@@ -214,7 +294,7 @@ class Library:
                 name += "+"
             self.roots[name] = root
             self.marks[name] = self.mark(root)
-        self.stamps, self.files, self.skipped = {}, {}, {}
+        self.stamps, self.files, self.skipped, self.waiting = {}, {}, {}, set()
         self.passages, self.postings, self.lengths, self.average = [], {}, [], 1.0
 
     @staticmethod
@@ -254,27 +334,29 @@ class Library:
         found = self.find()
         if found == self.stamps:
             return
-        kept = {}
+        kept, self.waiting, began = {}, set(), time.monotonic()
         for name, stamp in found.items():
             if self.stamps.get(name) == stamp and (name in self.files or name in self.skipped):
                 if name in self.files:
                     kept[name] = self.files[name]
                 continue
             self.skipped.pop(name, None)
+            if name.lower().endswith(".pdf") and time.monotonic() - began > PDF_SECONDS:
+                self.waiting.add(name)  # slow to open: the next call takes it from here
+                continue
             try:
-                text = read_text(stamp[0])
-                kept[name] = (text.split("\n"), split(text))
+                lines, pieces, columns = read(stamp[0])
+                kept[name] = (lines, split(pieces, columns))
             except Exception as problem:  # one damaged file must not hide the others
                 self.skipped[name] = (str(problem) or type(problem).__name__)[:200]
         self.skipped = {name: why for name, why in self.skipped.items() if name in found}
-        self.files, self.stamps = kept, found
+        self.files, self.stamps = kept, {name: stamp for name, stamp in found.items() if name not in self.waiting}
         self.passages, self.postings, self.lengths = [], collections.defaultdict(dict), []
         for name, (_, parts) in kept.items():
-            for start, end, head, body in parts:
+            for start, end, head, body, alone in parts:
                 number = len(self.passages)
                 self.passages.append((name, start, end, head, body))
                 count = collections.Counter()
-                alone = start == end and self.files[name][0][start - 1].startswith("#")  # a heading with nothing under it
                 for text, weight in ((body, 1), ("" if alone else head, 2), (Path(name).stem, 2)):
                     for word in words(text):
                         count[word] += weight
@@ -358,6 +440,8 @@ def call(library, name, given):
         lines += [f"- {file} ({len(library.files[file][0])} lines)" for file in sorted(library.files)[:300]]
         if len(library.files) > 300:
             lines.append(f"... and {len(library.files) - 300} more.")
+        if library.waiting:
+            lines += ["", f"{len(library.waiting)} PDF files are not read yet. Ask again to continue."]
         if library.skipped:
             lines += ["", "Not readable:"] + [f"- {file}: {why}" for file, why in sorted(library.skipped.items())[:50]]
         return "\n".join(lines)
@@ -368,8 +452,16 @@ def call(library, name, given):
         lines = library.files[file][0]
         start = whole(given.get("start", 1), "start", 1, max(1, len(lines)))
         end = min(whole(given.get("end", start + 79), "end", start, 10**9), start + 199, len(lines))
-        return f"{file}, lines {start} to {end} of {len(lines)}\n\n" + "\n".join(
-            f"{number}: {lines[number - 1]}" for number in range(start, end + 1))
+        shown, size = [], 0
+        for number in range(start, end + 1):
+            line = lines[number - 1]
+            shown.append(f"{number}: {line[:LINE]}" + (f" [... {len(line) - LINE} more characters]" if len(line) > LINE else ""))
+            size += len(shown[-1])
+            if size > PAGE and number < end:
+                end = number
+                shown.append(f"[stopped here, it is long: continue from line {number + 1}]")
+                break
+        return f"{file}, lines {start} to {end} of {len(lines)}\n\n" + "\n".join(shown)
     queries = given.get("queries")
     if (not isinstance(queries, list) or not 1 <= len(queries) <= 6
             or not all(isinstance(q, str) and 2 <= len(q.strip()) <= 200 for q in queries)):
@@ -377,14 +469,17 @@ def call(library, name, given):
     found, missing = library.search(queries, whole(given.get("limit", 6), "limit", 1, 12))
     out = [NOTE, ""]
     for file, start, end, head, body in found:
-        text = body if len(body) <= 2 * CHUNK else body[:2 * CHUNK] + " [...]"
         # Word and PDF files have no lines of their own: these are the lines of the text taken out of them.
         taken = ", in the extracted text" if file.lower().endswith((".docx", ".pdf")) else ""
-        out += [f"[{file}:{start}-{end}{taken}]" + (f" {head}" if head else ""), text, ""]
+        out += [f"[{file}:{start}-{end}{taken}]" + (f" {head}" if head else ""), body, ""]
     if not found:
         out.append("No passage found.")
     if missing:
         out.append("In no document: " + ", ".join(missing))
+    if library.waiting:
+        out.append(f"{len(library.waiting)} PDF files are not read yet. Search again to include them.")
+    if library.skipped:
+        out.append(f"{len(library.skipped)} files could not be read, so they were not searched. list_documents says why.")
     return "\n".join(out).rstrip()
 
 

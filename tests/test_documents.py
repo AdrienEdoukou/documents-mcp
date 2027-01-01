@@ -142,11 +142,10 @@ class Folders(InAFolder):
         self.assertIn("data.txt: not a text file", text)
         self.assertIn("bad.docx", text)
 
-    def test_code_and_tables_stay_whole(self):
-        code = "```\n" + "# not a heading\nprint(1)\n\n" * 60 + "```"
-        parts = documents.split("# Title\n\n" + code)
-        self.assertEqual(len(parts), 1)
-        self.assertEqual(parts[0][2], "Title")
+    def test_comments_in_code_are_not_headings(self):
+        code = "```\n" + "# not a heading\nprint(1)\n\n" * 20 + "```"
+        parts = documents.split(documents.marked(("# Title\n\n" + code).split("\n")))
+        self.assertEqual([part[:3] for part in parts], [(1, 64, "Title")])
 
 
 class Attacks(InAFolder):
@@ -194,7 +193,7 @@ class Attacks(InAFolder):
     def test_a_heading_is_part_of_its_passage(self):
         (self.root / "a.md").write_text("# Parking\n\nSpace 14.\n\n## Visitors\n")
         library = documents.Library([str(self.root)])
-        self.assertEqual(self.search(library, "parking")[0][1:3], (1, 4))
+        self.assertEqual(self.search(library, "parking")[0][1:3], (1, 3))
         self.assertEqual(self.search(library, "visitors")[0][1:3], (5, 5))
 
     def test_a_change_is_seen_even_if_the_date_is_put_back(self):
@@ -206,6 +205,83 @@ class Attacks(InAFolder):
         note.write_text("new")
         os.utime(note, ns=(before.st_atime_ns, before.st_mtime_ns))
         self.assertEqual(len(self.search(library, "new")), 1)
+
+
+class SecondAttack(InAFolder):
+    """Found by Codex in the repaired version, the same night."""
+
+    def text(self, name, content, query, **more):
+        (self.root / name).write_bytes(content.encode())
+        library = documents.Library([str(self.root)])
+        return documents.call(library, "search_documents", {"queries": [query], **more})
+
+    def test_a_title_and_a_text_on_the_same_line_of_a_web_page(self):
+        found = self.text("a.html", "<h1>Invoice</h1><p>" + "filler " * 300 + "refundable</p><p>Caf&eacute; <b>bo</b>ld</p>", "refundable")
+        self.assertIn("refundable", found.split("In no document")[0])
+        self.assertIn("] Invoice", found)
+        self.assertIn("Café bold", self.text("a.html", "<h1>Invoice</h1><p>Caf&eacute; <b>bo</b>ld</p>", "bold"))
+
+    def test_a_number_sign_in_a_spreadsheet_is_not_a_title(self):
+        found = self.text("a.csv", 'name,note\r\nlamp,"first\r\n# ' + "filler " * 40 + 'refundable"\r\n', "refundable")
+        self.assertIn("refundable", found.split("In no document")[0])
+
+    def test_the_end_of_a_long_title_is_found(self):
+        found = self.text("a.md", "# " + "filler " * 30 + "orchid\n\nOrdinary text.\n", "orchid")
+        self.assertIn("a.md:1-3]", found)
+        self.assertNotIn("In no document", found)
+
+    def test_a_title_followed_by_a_smaller_one_is_found_on_its_line(self):
+        (self.root / "a.md").write_text("---\r\nkind: note\r\n---\r\n# Warranty\r\n## Coverage\r\n- one\r\n- two\r\n")
+        library = documents.Library([str(self.root)])
+        self.assertEqual(self.search(library, "warranty")[0][1:3], (4, 7))
+        (self.root / "a.md").write_text("# Warranty\n## Coverage\n")
+        self.assertEqual(self.search(library, "warranty")[0][1:3], (1, 2))
+
+    def test_a_long_table_shows_the_row_that_matches_and_its_columns(self):
+        rows = [f"| part {n} | {n} euros |" for n in range(300)]
+        rows[247] = "| gearbox | refundable |"
+        found = self.text("a.md", "# Parts\n\n| Name | Price |\n|---|---|\n" + "\n".join(rows), "refundable", limit=1)
+        self.assertIn("| gearbox | refundable |", found)
+        self.assertIn("Parts > | Name | Price |", found)
+        first, last = map(int, found.split("a.md:")[1].split("]")[0].split("-"))
+        self.assertTrue(first <= 252 <= last and last - first < 200)
+
+    def test_a_very_long_line_shows_the_part_that_matches(self):
+        found = self.text("a.txt", "filler " * 5000 + "gearbox " + "filler " * 5000, "gearbox", limit=1)
+        self.assertIn("gearbox", found)
+        self.assertLess(len(found), 3000)
+        library = documents.Library([str(self.root)])
+        self.assertLess(len(documents.call(library, "read_document", {"file": "notes/a.txt"})), 3000)
+
+    def test_a_line_break_written_as_a_code_does_not_move_the_lines(self):
+        (self.root / "a.html").write_text("<body>\n<p>&#10;Receipt</p>\n</body>")
+        library = documents.Library([str(self.root)])
+        self.assertEqual(self.search(library, "receipt")[0][1:3], (2, 2))
+        self.assertIn("2: Receipt", documents.call(library, "read_document", {"file": "notes/a.html"}))
+        self.assertEqual(len(library.files["notes/a.html"][0]), 3)
+
+    def test_slow_pdfs_do_not_block_the_first_answer(self):
+        for name in "abc":
+            (self.root / f"{name}.pdf").write_text("x")
+        (self.root / "z.md").write_text("The meeting is on Tuesday.")
+        opened = []
+
+        def slow(path):
+            opened.append(path.name)
+            time.sleep(0.06)
+            return "meeting notes"
+
+        before = documents.read_pdf, documents.PDF_SECONDS
+        self.addCleanup(lambda: setattr(documents, "read_pdf", before[0]) or setattr(documents, "PDF_SECONDS", before[1]))
+        documents.read_pdf, documents.PDF_SECONDS = slow, 0.05
+        library = documents.Library([str(self.root)])
+        text = documents.call(library, "search_documents", {"queries": ["meeting"]})
+        self.assertIn("z.md", text)
+        self.assertIn("2 PDF files are not read yet", text)
+        for _ in range(3):
+            text = documents.call(library, "search_documents", {"queries": ["meeting"]})
+        self.assertNotIn("not read yet", text)
+        self.assertEqual(opened, ["a.pdf", "b.pdf", "c.pdf"])
 
 
 class Quality(unittest.TestCase):
