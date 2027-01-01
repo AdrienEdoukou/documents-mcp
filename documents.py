@@ -430,7 +430,7 @@ def call(library, name, given):
         raise Refused(f"Unknown tool: {name}")
     extra = set(given) - set(known["inputSchema"]["properties"])
     if extra:
-        raise Refused("Unknown argument: " + ", ".join(sorted(extra)))
+        raise Refused(f"Unknown argument: {', '.join(sorted(extra))}. Expected: {', '.join(known['inputSchema']['properties']) or 'none'}.")
     if not library.roots:
         raise Refused("No folder has been chosen yet. In Claude Code, the owner picks one with: "
                       "/plugin, then this plugin, then Configure. Elsewhere, start the server with a folder.")
