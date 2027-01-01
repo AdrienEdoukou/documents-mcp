@@ -3,7 +3,9 @@
 
     python3 check_server.py [--call '{"name": "...", "arguments": {...}}'] [--timeout 10] -- command to start it
 
---call runs one of its tools for real, so choose one that is safe to run.
+It checks the conversation, not everything the server could do. Use test data.
+--call runs one of its tools for real, so choose a call that is safe. Without it, badly formed calls are sent only
+to a tool that says it only reads, because a careless server may act before it checks.
 """
 import argparse
 import json
@@ -95,13 +97,17 @@ def check(command, call, timeout):
             reply = server.ask("tools/call", call, 3)
             shown = json.dumps(reply.get("result", reply.get("error")), ensure_ascii=False)
             line(not refused(reply), "your call", shown[:300])
-        name = tools[0]["name"] if tools else "none"
+        safe = [tool["name"] for tool in tools if tool.get("annotations", {}).get("readOnlyHint") is True]
+        name = call["name"] if call else safe[0] if safe else None
         known = call or {"name": name, "arguments": {}}  # a good call, spoiled by one argument too many
         bad = [("unknown tool", "tools/call", {"name": "no_such_tool", "arguments": {}}),
                ("unknown argument", "tools/call", {**known, "arguments": {**known.get("arguments", {}), "no_such_argument": 1}}),
                ("arguments of the wrong kind", "tools/call", {"name": name, "arguments": [1, 2]}),
                ("no tool name", "tools/call", {}),
                ("unknown method", "no/such/method", {})]
+        if name is None:
+            print("skip  badly formed calls: no tool says it only reads. Add --call with a safe call to run them.")
+            bad = [entry for entry in bad if entry[0] not in ("unknown argument", "arguments of the wrong kind")]
         for number, (label, method, params) in enumerate(bad, 10):
             line(refused(server.ask(method, params, number)), f"refuses {label}")
         for label, text in (("broken JSON", "{not json"), ("a list instead of a message", "[]"), ("an empty object", "{}")):

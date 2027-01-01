@@ -56,7 +56,7 @@ To remove it: `claude mcp remove --scope user documents`, or `codex mcp remove d
 | `read_document` | Up to 200 lines around a passage |
 | `list_documents` | What can be searched, and what couldn't be read, with the reason |
 
-It reads Markdown, text, HTML, CSV and Word files. PDFs need the free `pdftotext` command. Changes in your files are seen at the next question.
+It reads Markdown, text, HTML, CSV and Word files. PDFs need the free `pdftotext` command. Changes in your files are seen at the next question. Word and PDF files have no line numbers of their own, so the server counts the lines of the text it takes out of them, and says so.
 
 ## How it finds things without embeddings
 
@@ -88,10 +88,15 @@ Every assistant you connect then reads the same memory. You can open it, correct
 
 ## Safety
 
-- It can't write, delete, run a program other than `pdftotext`, or open a connection. Read [the file](documents.py), it's under 400 lines.
-- It doesn't follow links out of the folder, and skips hidden files and folders.
+- It can't write, delete, run a program other than `pdftotext`, or open a connection. Read [the file](documents.py), it's under 500 lines.
+- It doesn't follow links, and skips hidden files and folders. If the folder itself is moved or replaced while it runs, it stops answering.
+- A damaged file can't hide the others: it's listed with the reason.
 - Passages are labelled as information. One of the example files contains a [fake order](example/documents/work/injected-note.md), to test that an assistant reports it instead of obeying.
 - The passages it returns go to your assistant, and so to the company that runs it. Don't point it at files you wouldn't paste into a chat.
+
+## Attacked before publication
+
+On 1 January 2027, Codex got a copy and orders to break it. It found seven flaws: a folder swapped for a link, a special file that blocked everything, a tiny file that ate memory, a damaged Word file that hid all the others, slow HTML, wrong line numbers in web pages, and a missed change. All are fixed, and each has a [test](tests/test_documents.py).
 
 ## Limits
 

@@ -87,7 +87,7 @@ class Protocol(unittest.TestCase):
         self.assertIn("In no document: password, wifi", text)
 
 
-class Folders(unittest.TestCase):
+class InAFolder(unittest.TestCase):
     def setUp(self):
         box = tempfile.TemporaryDirectory()
         self.addCleanup(box.cleanup)
@@ -100,6 +100,8 @@ class Folders(unittest.TestCase):
         library.refresh()
         return library.search(list(queries), 5)[0]
 
+
+class Folders(InAFolder):
     def test_it_stays_inside_the_folder(self):
         (self.outside / "secret.md").write_text("The code is swordfish.")
         os.symlink(self.outside / "secret.md", self.root / "link.md")
@@ -145,6 +147,65 @@ class Folders(unittest.TestCase):
         parts = documents.split("# Title\n\n" + code)
         self.assertEqual(len(parts), 1)
         self.assertEqual(parts[0][2], "Title")
+
+
+class Attacks(InAFolder):
+    """Each of these broke an earlier version. Found by Codex on 1 January 2027."""
+
+    def test_a_folder_swapped_for_a_link_is_refused(self):
+        (self.outside / "secret.md").write_text("The code is swordfish.")
+        library = documents.Library([str(self.root)])
+        self.root.rename(self.root.with_name("old"))
+        os.symlink(self.outside, self.root)
+        with self.assertRaises(documents.Refused):
+            self.search(library, "swordfish")
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "no pipes here")
+    def test_a_pipe_does_not_block_it(self):
+        os.mkfifo(self.root / "waiting.txt")
+        self.assertEqual(self.search(documents.Library([str(self.root)]), "anything"), [])
+
+    def test_a_giant_heading_stays_small_in_memory(self):
+        (self.root / "a.md").write_text("# " + " ".join(f"word{n}" for n in range(400)) + "".join(f"\n## s{n}\ntext\n" for n in range(400)))
+        library = documents.Library([str(self.root)])
+        library.refresh()
+        self.assertLess(sum(map(len, library.postings.values())), 30_000)
+
+    def test_one_damaged_word_file_does_not_hide_the_others(self):
+        (self.root / "good.md").write_text("The meeting is on Tuesday.")
+        with zipfile.ZipFile(self.root / "bad.docx", "w") as box:
+            box.writestr("word/document.xml", '<?xml version="1.0" encoding="invalid-xyz"?><a/>')
+        library = documents.Library([str(self.root)])
+        self.assertEqual(len(self.search(library, "meeting")), 1)
+        self.assertIn("notes/bad.docx", library.skipped)
+
+    def test_broken_html_is_read_quickly(self):
+        (self.root / "a.html").write_text("<script>" * 16_000 + "x")
+        began = time.monotonic()
+        documents.Library([str(self.root)]).refresh()
+        self.assertLess(time.monotonic() - began, 1)
+
+    def test_lines_of_a_web_page_are_those_of_the_file(self):
+        library = documents.Library([f"files={EXAMPLE}"])
+        found = self.search(library, "resurfacing")[0]
+        lines = (EXAMPLE / "club/committee-march.html").read_text().split("\n")
+        self.assertIn("resurfacing", "\n".join(lines[found[1] - 1:found[2]]))
+
+    def test_a_heading_is_part_of_its_passage(self):
+        (self.root / "a.md").write_text("# Parking\n\nSpace 14.\n\n## Visitors\n")
+        library = documents.Library([str(self.root)])
+        self.assertEqual(self.search(library, "parking")[0][1:3], (1, 4))
+        self.assertEqual(self.search(library, "visitors")[0][1:3], (5, 5))
+
+    def test_a_change_is_seen_even_if_the_date_is_put_back(self):
+        note = self.root / "a.md"
+        note.write_text("old")
+        before = note.stat()
+        library = documents.Library([str(self.root)])
+        library.refresh()
+        note.write_text("new")
+        os.utime(note, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.assertEqual(len(self.search(library, "new")), 1)
 
 
 class Quality(unittest.TestCase):
