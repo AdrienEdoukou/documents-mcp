@@ -1,0 +1,22 @@
+[
+  {"ask": "How much is the security deposit?", "also": ["deposit amount lease", "caution loyer"], "file": "house/lease.md", "has": "1,480"},
+  {"ask": "How long do I have to warn before moving out?", "also": ["tenant notice leaving lease", "préavis locataire"], "file": "house/lease.md", "has": "one month's written notice"},
+  {"ask": "Who pays when the heating breaks?", "also": ["repairs landlord boiler pays", "réparation chaudière propriétaire"], "file": "house/lease.md", "has": "landlord pays for the boiler"},
+  {"ask": "Can I get a big dog?", "also": ["animals pets dog agreement", "animaux chien"], "file": "house/lease.md", "has": "Larger animals"},
+  {"ask": "What does E119 mean?", "also": ["E119 code boiler", "code erreur E119"], "file": "house/boiler-manual.md", "has": "E119"},
+  {"ask": "The radiator water pressure fell, what do I do?", "also": ["boiler low pressure refill valve", "pression chaudière"], "file": "house/boiler-manual.md", "has": "filling valve"},
+  {"ask": "How often must the boiler be checked?", "also": ["yearly service warranty", "entretien annuel"], "file": "house/boiler-manual.md", "has": "12 months"},
+  {"ask": "There was a leak in the ceiling, how fast must I tell the insurance?", "also": ["water damage claim deadline insurance", "dégât des eaux déclaration délai"], "file": "house/assurance-habitation.md", "has": "5 jours"},
+  {"ask": "Is my bike insured if it gets stolen?", "also": ["bike theft cover", "vol vélo couvert local fermé"], "file": "house/assurance-habitation.md", "has": "600 euros"},
+  {"ask": "Combien dois-je payer de ma poche en cas de fuite ?", "also": ["franchise dégât des eaux", "deductible water damage"], "file": "house/assurance-habitation.md", "has": "150 euros"},
+  {"ask": "Is the washing machine still under warranty?", "also": ["washing machine warranty until", "garantie lave-linge"], "file": "house/appliances.csv", "has": "2026-11-16"},
+  {"ask": "How much does the climbing club cost for a student?", "also": ["membership fee student", "cotisation étudiants"], "file": "club/reglement.md", "has": "120 euros"},
+  {"ask": "I broke my wrist, can the club give money back?", "also": ["refund injury medical certificate", "remboursement blessure certificat"], "file": "club/reglement.md", "has": "certificat"},
+  {"ask": "How old are the ropes allowed to get?", "also": ["ropes replaced years", "cordes remplacées ans"], "file": "club/reglement.md", "has": "3 ans"},
+  {"ask": "When is the wall closed this summer?", "also": ["wall close August resurfacing", "fermeture mur août"], "file": "club/committee-march.html", "has": "3 to 14 August"},
+  {"ask": "What time is Thursday climbing now?", "also": ["Thursday slot moves time", "créneau jeudi"], "file": "club/committee-march.html", "has": "18:30"},
+  {"ask": "What happens when a client pays late?", "also": ["late payment fee invoice reminder", "retard paiement facture"], "file": "work/freelance-notes.txt", "has": "40 euros"},
+  {"ask": "How many changes does a client get for free?", "also": ["rounds of changes included revisions", "modifications incluses"], "file": "work/freelance-notes.txt", "has": "Two rounds"},
+  {"ask": "What is the wifi password?", "also": ["wifi router password", "mot de passe wifi"], "file": null, "absent": ["wifi", "password"]},
+  {"ask": "When does my passport expire?", "also": ["passport expiry date", "expiration passeport"], "file": null, "absent": ["passport", "passeport"]}
+]

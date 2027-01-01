@@ -1,0 +1,15 @@
+Invoices
+
+Invoices are sent on the last working day of the month. Payment is due in 30 days. After that, a flat fee of 40 euros applies and I send one reminder before stopping the work.
+
+Rates
+
+Design review: 450 euros a day. Small fixes: 60 euros an hour, one hour minimum. I never work for a percentage of future sales.
+
+Revisions
+
+Two rounds of changes are included. A third round is billed by the hour.
+
+Files
+
+Source files are delivered after the final payment. I keep a backup for one year, then delete it.
